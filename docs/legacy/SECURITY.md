@@ -1,6 +1,6 @@
 # Security design
 
-Status: initial implementation with automated component and loopback checks; independent security review and physical-device validation remain pending.
+Status: independent security reviews and automated component/loopback checks completed with the residual risks below; physical-device validation remains pending.
 
 Use HTTPS with a trusted certificate, including appropriate subject alternative names. A locally trusted CA is the first approved option; protect its private key and distribute only its public certificate. Owner-provided certificates should be evaluated. Never install a trust anchor automatically or bypass TLS validation. Certificate issuance, renewal, revocation and iOS 12 trust must be validated on the target device.
 

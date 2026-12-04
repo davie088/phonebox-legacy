@@ -11,7 +11,7 @@ import urllib.request
 
 root = pathlib.Path(__file__).resolve().parent.parent
 dotnet = os.environ.get('PHONEBOX_DOTNET', r'C:\Program Files\dotnet\dotnet.exe')
-dll = root / 'agent/PhoneBox.Agent/bin/Debug/net10.0-windows10.0.19041.0/PhoneBoxAgent.dll'
+dll = pathlib.Path(os.environ.get('PHONEBOX_AGENT_DLL', str(root / 'agent/PhoneBox.Agent/bin/Debug/net10.0-windows10.0.19041.0/PhoneBoxAgent.dll')))
 with socket.socket() as sock:
     sock.bind(('127.0.0.1', 0))
     port = sock.getsockname()[1]

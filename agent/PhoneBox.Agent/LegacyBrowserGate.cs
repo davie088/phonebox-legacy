@@ -60,11 +60,11 @@ internal sealed class LegacyBrowserGate(LegacyOptions options, LegacyPairingServ
         if (path == "/legacy/api/v1/state")
         {
             var sample = ctx.RequestServices.GetRequiredService<SystemMonitor>().Snapshot();
-            await res.WriteAsJsonAsync(new { machine = Environment.MachineName, os = System.Runtime.InteropServices.RuntimeInformation.OSDescription,
-                cpuPercent = sample?.Cpu, ramUsedGiB = sample is { RamTotalGb: > 0 } ? sample.RamUsedGb : (double?)null,
-                ramTotalGiB = sample is { RamTotalGb: > 0 } ? sample.RamTotalGb : (double?)null,
-                ramPercent = sample is { RamTotalGb: > 0 } ? Math.Round(100 * sample.RamUsedGb / sample.RamTotalGb, 1) : (double?)null,
-                uptimeSeconds = sample?.UptimeSec, capturedAt = sample?.CapturedAt }); return;
+            var state = LegacyState.From(sample, Environment.MachineName,
+                System.Runtime.InteropServices.RuntimeInformation.OSDescription);
+            if (req.Query["includeAi"] == "1")
+                state = state with { Ai = LegacyAi.From(ctx.RequestServices.GetRequiredService<SessionMonitor>().Snapshot()) };
+            await res.WriteAsJsonAsync(state); return;
         }
         res.StatusCode = 404;
     }

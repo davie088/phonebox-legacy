@@ -24,7 +24,12 @@ public sealed record DiskInfo(string Name, double UsedGb, double TotalGb);
 public sealed record PcSnapshot(double? Cpu, double? CpuTemp, string CpuName, double RamUsedGb, double RamTotalGb,
     GpuInfo? Gpu, double NetDownBps, double NetUpBps, IReadOnlyList<DiskInfo> Disks, long UptimeSec,
     IReadOnlyList<GpuInfo>? Gpus = null, double? CpuPower = null, long Seq = 0, string? RunId = null,
-    double? SwapUsedGb = null, double? SwapTotalGb = null, DateTimeOffset? CapturedAt = null);
+    double? SwapUsedGb = null, double? SwapTotalGb = null, DateTimeOffset? CapturedAt = null)
+{
+    // Internal provenance for Legacy; do not change the original native client's JSON contract.
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool NetworkRatesFresh { get; init; }
+}
 
 /// <summary>Samples CPU, RAM, network, disk and GPU metrics once a second.</summary>
 public sealed partial class SystemMonitor(ILogger<SystemMonitor> log, ConfigStore? config = null) : BackgroundService
@@ -62,7 +67,8 @@ public sealed partial class SystemMonitor(ILogger<SystemMonitor> log, ConfigStor
         _ = Task.Run(() => CpuTempLoop(ct), ct);
 
         var (idle0, total0) = CpuTimes();
-        var net = new NetworkRateSampler(NetBytes, log);
+        var networkComplete = false;
+        var net = new NetworkRateSampler(chosen => NetBytes(chosen, out networkComplete), log, () => networkComplete);
         net.Sample(Chosen(), Stopwatch.GetTimestamp());
         var tick = 0;
 
@@ -98,7 +104,7 @@ public sealed partial class SystemMonitor(ILogger<SystemMonitor> log, ConfigStor
                 Gpus: gpus,
                 CpuPower: _cpuPower,
                 SwapUsedGb: SwapGb(swapUsed, swapTotal).Used,
-                SwapTotalGb: SwapGb(swapUsed, swapTotal).Total));
+                SwapTotalGb: SwapGb(swapUsed, swapTotal).Total) { NetworkRatesFresh = net.Fresh });
         }
     }
 
@@ -672,8 +678,9 @@ public sealed partial class SystemMonitor(ILogger<SystemMonitor> log, ConfigStor
 
     // the interface list itself can throw (NetworkInformationException on macOS while Wi-Fi drops): the caller,
     // NetworkRateSampler, skips that reading (#1008)
-    private static Dictionary<string, (long Rx, long Tx)> NetBytes(IReadOnlyList<string> chosen)
+    private static Dictionary<string, (long Rx, long Tx)> NetBytes(IReadOnlyList<string> chosen, out bool complete)
     {
+        complete = true;
         var counters = new Dictionary<string, (long Rx, long Tx)>();
         foreach (var ni in NetworkInterface.GetAllNetworkInterfaces())
         {
@@ -684,7 +691,7 @@ public sealed partial class SystemMonitor(ILogger<SystemMonitor> log, ConfigStor
                 var s = ni.GetIPStatistics();
                 counters[ni.Id] = (s.BytesReceived, s.BytesSent);
             }
-            catch { }
+            catch { complete = false; }
         }
         return counters;
     }

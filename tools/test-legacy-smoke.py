@@ -14,7 +14,7 @@ import urllib.request
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 DOTNET = os.environ.get('PHONEBOX_DOTNET', r'C:\Program Files\dotnet\dotnet.exe')
-DLL = ROOT / 'agent/PhoneBox.Agent/bin/Debug/net10.0-windows10.0.19041.0/PhoneBoxAgent.dll'
+DLL = pathlib.Path(os.environ.get('PHONEBOX_AGENT_DLL', str(ROOT / 'agent/PhoneBox.Agent/bin/Debug/net10.0-windows10.0.19041.0/PhoneBoxAgent.dll')))
 
 def free_port():
     with socket.socket() as sock:

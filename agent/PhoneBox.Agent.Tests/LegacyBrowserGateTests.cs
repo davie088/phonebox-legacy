@@ -23,7 +23,7 @@ public class LegacyBrowserGateTests
         var pairing = new LegacyPairingService();
         var gate = new LegacyBrowserGate(options, pairing, new LegacySessionStore());
         var monitor = new SystemMonitor(NullLogger<SystemMonitor>.Instance);
-        monitor.PublishSample(new PcSnapshot(42, null, "private cpu", 4, 8, null, 0, 0, [], 10));
+        monitor.PublishSample(new PcSnapshot(42, null, "Test CPU", 4, 8, null, 0, 0, [new DiskInfo("secret-volume-name", 2, 8)], 10));
         var services = new ServiceCollection().AddSingleton(monitor).BuildServiceProvider();
         async Task<DefaultHttpContext> Send(string method, string path, string? body = null, string? cookie = null, string? origin = null, bool header = true)
         {
@@ -53,7 +53,15 @@ public class LegacyBrowserGateTests
         Assert.Equal(200, state.Response.StatusCode);
         state.Response.Body.Position = 0;
         var json = await new StreamReader(state.Response.Body).ReadToEndAsync();
-        Assert.Contains("42", json); Assert.DoesNotContain("private cpu", json);
+        Assert.Contains("42", json); Assert.DoesNotContain("secret-volume-name", json);
+        using (var stateJson = System.Text.Json.JsonDocument.Parse(json))
+        {
+            var root = stateJson.RootElement;
+            Assert.Equal("Test CPU", root.GetProperty("cpuModel").GetString());
+            Assert.Equal(4, root.GetProperty("ramAvailableGiB").GetDouble());
+            Assert.Equal(8, root.GetProperty("disks")[0].GetProperty("totalGiB").GetDouble());
+            Assert.Equal(System.Text.Json.JsonValueKind.Null, root.GetProperty("cpuTemperatureC").ValueKind);
+        }
         Assert.Equal(404, (await Send("GET", "/api/settings", cookie: cookie)).Response.StatusCode);
         Assert.Equal(403, (await Send("POST", "/legacy/api/v1/session/revoke", "{}", cookie, "https://127.0.0.1:8767", false)).Response.StatusCode);
         Assert.Equal(200, (await Send("POST", "/legacy/api/v1/session/revoke", "{}", cookie, "https://127.0.0.1:8767")).Response.StatusCode);

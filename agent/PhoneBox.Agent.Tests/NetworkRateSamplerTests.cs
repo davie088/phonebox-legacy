@@ -28,14 +28,18 @@ public sealed class NetworkRateSamplerTests
         var sampler = new NetworkRateSampler(Script(1_000, 3_000, null, null, 9_000, 10_000), log);
 
         sampler.Sample(Auto, Seconds(0));
+        Assert.False(sampler.Fresh);
         Assert.Equal((2_000d, 1_000d), sampler.Sample(Auto, Seconds(1)));
+        Assert.True(sampler.Fresh);
 
         // Wi-Fi drops: no exception reaches the loop, and the rate keeps its last value
         Assert.Equal((2_000d, 1_000d), sampler.Sample(Auto, Seconds(2)));
+        Assert.False(sampler.Fresh);
         Assert.Equal((2_000d, 1_000d), sampler.Sample(Auto, Seconds(3)));
 
         // readable again: compared with the last reading that worked, over the whole gap
         Assert.Equal((2_000d, 1_000d), sampler.Sample(Auto, Seconds(4)));
+        Assert.True(sampler.Fresh);
         Assert.Equal((1_000d, 500d), sampler.Sample(Auto, Seconds(5)));
 
         // logged once per failure streak, with the exception's type, and once when it ends
@@ -60,5 +64,35 @@ public sealed class NetworkRateSamplerTests
         var sampler = new NetworkRateSampler(Script(null, 1_000, null, 2_000), log);
         for (var i = 0; i < 4; i++) sampler.Sample(Auto, Seconds(i));
         Assert.Equal(2, log.Lines.Count(l => l.Contains("could not be read")));
+    }
+
+    [Fact]
+    public void PartialCounterSamplesAreNotFreshUntilTwoCompleteReadings()
+    {
+        var complete = true;
+        var sampler = new NetworkRateSampler(Script(1000, 2000, 3000, 4000), new ListLogger<SystemMonitor>(), () => complete);
+        sampler.Sample(Auto, Seconds(0));
+        complete = false;
+        sampler.Sample(Auto, Seconds(1));
+        Assert.False(sampler.Fresh);
+        complete = true;
+        sampler.Sample(Auto, Seconds(2));
+        Assert.False(sampler.Fresh);
+        sampler.Sample(Auto, Seconds(3));
+        Assert.True(sampler.Fresh);
+    }
+
+    [Fact]
+    public void AdapterSetChangeCannotBePresentedAsACompleteFreshRate()
+    {
+        var calls = 0;
+        var sampler = new NetworkRateSampler(_ => ++calls == 1
+            ? new() { ["a"] = (100, 100), ["b"] = (200, 200) }
+            : new() { ["a"] = (300, 300) }, new ListLogger<SystemMonitor>());
+        sampler.Sample(Auto, Seconds(0));
+        sampler.Sample(Auto, Seconds(1));
+        Assert.False(sampler.Fresh);
+        sampler.Sample(Auto, Seconds(2));
+        Assert.True(sampler.Fresh);
     }
 }

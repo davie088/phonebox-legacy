@@ -13,7 +13,7 @@ import urllib.request
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 DOTNET = os.environ.get('PHONEBOX_DOTNET', r'C:\Program Files\dotnet\dotnet.exe')
-DLL = ROOT / 'agent/PhoneBox.Agent/bin/Debug/net10.0-windows10.0.19041.0/PhoneBoxAgent.dll'
+DLL = pathlib.Path(os.environ.get('PHONEBOX_AGENT_DLL', str(ROOT / 'agent/PhoneBox.Agent/bin/Debug/net10.0-windows10.0.19041.0/PhoneBoxAgent.dll')))
 NODE = os.environ.get('PHONEBOX_NODE') or shutil.which('node') or 'node'
 MODULES = os.environ.get('NODE_PATH', str(ROOT / 'tools/ui-tests/node_modules'))
 CHROME = os.environ.get('PHONEBOX_CHROME', r'C:\Program Files\Google\Chrome\Application\chrome.exe')
@@ -32,10 +32,12 @@ with tempfile.TemporaryDirectory(prefix='phonebox-legacy-browser-') as tmp:
     config = root / 'config.json'
     config.write_text(json.dumps({'legacy': {'enabled': True, 'host': '127.0.0.1', 'bindAddress': '127.0.0.1', 'port': legacy, 'certificatePath': str(certs / 'legacy-server.pfx')}, 'updates': {'auto': False}, 'deviceSerial': 'legacy-test-no-device'}), encoding='utf-8')
     installed = False
+    isolated_proxy = os.environ.get('PHONEBOX_BROWSER_TLS_PROXY') == '1'
     agent = None
     try:
-        subprocess.run(['certutil', '-user', '-f', '-addstore', 'Root', str(certs / 'legacy-ca.cer')], check=True, stdout=subprocess.DEVNULL)
-        installed = True
+        if not isolated_proxy:
+            subprocess.run(['certutil', '-user', '-f', '-addstore', 'Root', str(certs / 'legacy-ca.cer')], check=True, stdout=subprocess.DEVNULL)
+            installed = True
         agent = subprocess.Popen([DOTNET, str(DLL), '--config', str(config), '--port', str(local)], cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         admin, base = 'http://127.0.0.1:' + str(local), 'https://127.0.0.1:' + str(legacy)
         for _ in range(60):
@@ -51,7 +53,10 @@ with tempfile.TemporaryDirectory(prefix='phonebox-legacy-browser-') as tmp:
             raise RuntimeError('agent did not become ready')
         env = os.environ.copy()
         env['NODE_PATH'] = MODULES
-        subprocess.run([NODE, str(ROOT / 'tools/legacy-browser-check.js'), base, admin, str(ROOT / 'docs/legacy/evidence'), CHROME], cwd=ROOT, env=env, check=True)
+        if isolated_proxy:
+            env['PHONEBOX_BROWSER_CA_FILE'] = str(certs / 'legacy-ca.cer')
+        output = os.environ.get('PHONEBOX_LEGACY_EVIDENCE_DIR', str(ROOT / 'docs/legacy/evidence'))
+        subprocess.run([NODE, str(ROOT / 'tools/legacy-browser-check.js'), base, admin, output, CHROME], cwd=ROOT, env=env, check=True)
     finally:
         try:
             if agent is not None:

@@ -3,6 +3,8 @@
 const { chromium } = require('playwright');
 const fs = require('fs');
 const path = require('path');
+const https = require('https');
+const crypto = require('crypto');
 
 async function main() {
   const [base, admin, output, chrome] = process.argv.slice(2);
@@ -15,10 +17,34 @@ async function main() {
   try {
     const context = await browser.newContext({ viewport: { width: 1024, height: 768 }, deviceScaleFactor: 2 });
     const page = await context.newPage();
+    const masked = [page.locator('#machine'), page.locator('#system'), page.locator('#cpu-model'), page.locator('#gpu-name')];
+    if (process.env.PHONEBOX_BROWSER_CA_FILE) {
+      const ca = new crypto.X509Certificate(fs.readFileSync(process.env.PHONEBOX_BROWSER_CA_FILE)).toString();
+      // Test-only route proxy: Node validates the isolated CA and hostname; browser TLS itself is not exercised.
+      await page.route('**/*', async route => {
+        const request = route.request(), url = new URL(request.url());
+        if (url.origin !== base) { await route.abort(); return; }
+        const headers = request.headers(), data = request.postDataBuffer();
+        delete headers.host;
+        if (data) headers['content-length'] = String(data.length);
+        try {
+          const reply = await new Promise((resolve, reject) => {
+            const upstream = https.request(url, { method: request.method(), headers, ca }, res => {
+              const chunks = []; res.on('data', chunk => chunks.push(chunk));
+              res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) }));
+            });
+            upstream.on('error', reject); if (data) upstream.write(data); upstream.end();
+          });
+          const clean = {};
+          for (const key of Object.keys(reply.headers)) if (reply.headers[key] != null) clean[key] = Array.isArray(reply.headers[key]) ? reply.headers[key].join('\n') : String(reply.headers[key]);
+          await route.fulfill({ status: reply.status, headers: clean, body: reply.body });
+        } catch (error) { await route.abort(); throw error; }
+      });
+    }
     const errors = [];
     let inFlight = 0, peak = 0, polls = 0;
-    page.on('request', req => { if (req.url().endsWith('/legacy/api/v1/state')) { inFlight++; polls++; peak = Math.max(peak, inFlight); } });
-    const finished = req => { if (req.url().endsWith('/legacy/api/v1/state')) inFlight--; };
+    page.on('request', req => { if (new URL(req.url()).pathname === '/legacy/api/v1/state') { inFlight++; polls++; peak = Math.max(peak, inFlight); } });
+    const finished = req => { if (new URL(req.url()).pathname === '/legacy/api/v1/state') inFlight--; };
     page.on('requestfinished', finished); page.on('requestfailed', finished);
     fs.mkdirSync(output, { recursive: true });
     page.on('pageerror', error => errors.push(error.message));
@@ -49,22 +75,46 @@ async function main() {
     await page.waitForFunction(old => document.querySelector('#updated').textContent !== old, before, { timeout: 12000 });
     await page.reload();
     await page.locator('#dashboard').waitFor({ state: 'visible' });
+    await page.locator('[data-view="system"]').click();
+    if (await page.locator('#page-title').textContent() !== 'System monitor') throw new Error('System navigation failed');
+    if (await page.locator('[data-widget="health"]').isVisible()) throw new Error('System view has an unexpected widget');
+    await page.locator('[data-widget="gpu"]').waitFor({ state: 'visible' });
+    await page.locator('[data-widget="network"]').waitFor({ state: 'visible' });
+    await page.screenshot({ path: path.join(output, 'legacy-system.png'), mask: masked, maskColor: '#111d2e', fullPage: true });
+    const aiResponse = page.waitForResponse(response => response.url().includes('/legacy/api/v1/state?includeAi=1') && response.status() === 200);
+    await page.locator('[data-view="ai"]').click();
+    await aiResponse;
+    await page.waitForFunction(() => /^\d+$/.test(document.querySelector('#codex-count').textContent), null, { timeout: 12000 });
+    await page.screenshot({ path: path.join(output, 'legacy-ai.png'), mask: masked, maskColor: '#111d2e' });
+    await page.locator('[data-view="widgets"]').click();
+    await page.screenshot({ path: path.join(output, 'legacy-widgets.png'), fullPage: true });
+    await page.locator('[data-widget-option="health"]').uncheck();
+    await page.locator('[data-view="overview"]').click();
+    if (await page.locator('[data-widget="health"]').isVisible()) throw new Error('Widget preference not applied');
+    await page.reload();
+    await page.locator('#dashboard').waitFor({ state: 'visible' });
+    if (await page.locator('[data-widget="health"]').isVisible()) throw new Error('Widget preference not persisted');
+    await page.locator('[data-view="widgets"]').click();
+    await page.locator('[data-widget-option="health"]').check();
+    await page.locator('[data-view="overview"]').click();
+    await page.locator('#theme').click();
+    if (!await page.locator('body').evaluate(el => el.classList.contains('light'))) throw new Error('Light theme did not activate');
+    await page.screenshot({ path: path.join(output, 'legacy-light.png'), mask: masked, maskColor: '#ffffff' });
+    await page.reload();
+    await page.locator('#dashboard').waitFor({ state: 'visible' });
+    if (!await page.locator('body').evaluate(el => el.classList.contains('light'))) throw new Error('Theme preference did not persist');
+    await page.locator('#theme').click();
     if (await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)) throw new Error('Landscape horizontal overflow');
-    await page.locator('#machine').evaluate(el => { el.textContent = 'Computer'; });
-    await page.locator('#system').evaluate(el => { el.textContent = 'Operating system'; });
-    await page.screenshot({ path: path.join(output, 'legacy-landscape.png') });
+    await page.screenshot({ path: path.join(output, 'legacy-landscape.png'), mask: masked, maskColor: '#111d2e' });
     await page.setViewportSize({ width: 768, height: 1024 });
     if (await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)) throw new Error('Portrait horizontal overflow');
-    await page.locator('#machine').evaluate(el => { el.textContent = 'Computer'; });
-    await page.locator('#system').evaluate(el => { el.textContent = 'Operating system'; });
-    await page.screenshot({ path: path.join(output, 'legacy-portrait.png') });
-    await page.route('**/legacy/api/v1/state', route => route.abort());
+    await page.screenshot({ path: path.join(output, 'legacy-portrait.png'), mask: masked, maskColor: '#111d2e' });
+    const offline = route => route.abort();
+    await page.route('**/legacy/api/v1/state', offline);
     await page.getByText('Connection lost.', { exact: false }).waitFor({ timeout: 12000 });
-    await page.locator('#machine').evaluate(el => { el.textContent = 'Computer'; });
-    await page.locator('#system').evaluate(el => { el.textContent = 'Operating system'; });
-    await page.screenshot({ path: path.join(output, 'legacy-offline.png') });
-    await page.unrouteAll();
-    await page.getByText('Connected', { exact: true }).waitFor({ timeout: 35000 });
+    await page.screenshot({ path: path.join(output, 'legacy-offline.png'), mask: masked, maskColor: '#111d2e' });
+    await page.unroute('**/legacy/api/v1/state', offline);
+    await page.waitForFunction(() => document.querySelector('#status').textContent === 'Connected', null, { timeout: 35000 });
     const revoked = await fetch(admin + '/api/legacy/sessions/revoke', { method: 'POST', headers: { 'X-PhoneBox-Legacy-Admin': '1' } });
     if (!revoked.ok) throw new Error('Administrative revoke failed');
     await page.locator('#pair').waitFor({ state: 'visible', timeout: 12000 });

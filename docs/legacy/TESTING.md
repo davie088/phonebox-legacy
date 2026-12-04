@@ -1,5 +1,7 @@
 # Testing
 
+The owner reports observing pairing, CPU/RAM display and rotation in the first physical iPad mini 2 test of the previous MVP. Exact iOS patch version, any errors, duration, reconnection and session expiry were not supplied. New P1 views and metrics require separate physical validation.
+
 The .NET 10.0.404 baseline on Windows produced 5003 passes and three failures in existing WSL symlink tests due to missing Windows symlink privilege. A later full run was interrupted after it exceeded the baseline duration; it reported symlink failures and a USB test failure before interruption, with no final count. A concurrent focused build failed because that run locked its files; after rebuilding the dependency sequentially, the latest Legacy-filtered suite passed 36 tests. `python tools/test-legacy-smoke.py` passed against an isolated Windows agent with an explicitly trusted test CA: pairing, page delivery, real metrics, native endpoint isolation with a valid Legacy cookie and alternate paths, sign-out and administrative revocation. `python tools/test-legacy-failclosed.py` confirmed a missing Legacy certificate or an occupied Legacy port leaves the original local API available. The smoke test does not execute JavaScript or test Safari. `node --check` verifies JavaScript syntax with the installed modern Node, not Safari 12 compatibility.
 
 Test disabled-by-default behavior, pairing expiry and replay, session expiry and revocation, cookie scope, CSRF, host and origin validation, methods, rate limiting, sensitive data exclusion and native API isolation. Add integration tests using real HTTP endpoints and regression coverage of the existing gate. Separate simulated browser checks from physical iOS 12 validation; measure long-running memory, responsiveness and reconnection on the actual iPad.
@@ -15,3 +17,13 @@ The three WSL symlink tests and their underlying source files match base commit 
 The subsequent full `--no-build --no-restore` regression completed with 5013 passed, three failed and none skipped, in 5 minutes 38 seconds. The three failures were the Windows symlink privilege cases. This run used the build present at its start; later changes require their own focused verification.
 
 `tools/check-legacy-safari12.js` parses the client with the Babel parser bundled in Playwright and enforces a conservative ES5 syntax subset for the Safari 12 target. It requires Playwright to be resolvable, e.g. `NODE_PATH` pointing to the installed package directory. It is not a complete Safari API/CSS compatibility test and is not a substitute for the device.
+
+## P1 verification
+
+The Windows agent build succeeded with zero warnings and errors. The focused Legacy and network sampler suite passed 51 tests. Trusted-CA HTTPS smoke and fail-closed checks passed with an isolated agent. The updated Chromium flow passed pairing, real readings, views and preferences, polling, reload, simulated outage and recovery, revocation and sign-out. The test captures in `evidence-p1/` mask identifying machine and sensor labels.
+
+The P1 Chromium run used `PHONEBOX_BROWSER_TLS_PROXY=1`: browser requests were relayed to the isolated HTTPS agent by Node with certificate-chain and hostname validation against the ephemeral CA. This avoids installing a root CA; it verifies the real server and certificate through the relay, but is not a test of Chromium's own certificate validation. The earlier direct-browser test described above is evidence for the previous MVP, not this P1 build. No root CA was installed for the P1 run.
+
+The subsequent full `dotnet test --no-build --no-restore` regression completed with 5,024 passed, three failed and none skipped (5,027 total, 3 minutes 57 seconds). The failures were the same Windows symlink privilege cases identified above; they were not suppressed. The full run used the existing test build produced by the focused run.
+
+In a 15-second desktop observation there were five polls, at most one concurrent state request, 376 DOM elements at both ends and reported JavaScript heap from 3,119,118 to 3,210,301 bytes. These values are diagnostic, not a sustained memory or iPad performance result. The owner-reported physical observations apply to the previous MVP only.

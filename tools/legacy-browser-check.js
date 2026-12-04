@@ -1,0 +1,81 @@
+'use strict';
+// Runs against an isolated agent whose test CA has been trusted in the current user store.
+const { chromium } = require('playwright');
+const fs = require('fs');
+const path = require('path');
+
+async function main() {
+  const [base, admin, output, chrome] = process.argv.slice(2);
+  const start = async () => {
+    const r = await fetch(admin + '/api/legacy/pair/start', { method: 'POST', headers: { 'X-PhoneBox-Legacy-Admin': '1' } });
+    if (!r.ok) throw new Error('Cannot create pairing code');
+    return (await r.json()).code;
+  };
+  const browser = await chromium.launch({ executablePath: chrome, headless: true });
+  try {
+    const context = await browser.newContext({ viewport: { width: 1024, height: 768 }, deviceScaleFactor: 2 });
+    const page = await context.newPage();
+    const errors = [];
+    let inFlight = 0, peak = 0, polls = 0;
+    page.on('request', req => { if (req.url().endsWith('/legacy/api/v1/state')) { inFlight++; polls++; peak = Math.max(peak, inFlight); } });
+    const finished = req => { if (req.url().endsWith('/legacy/api/v1/state')) inFlight--; };
+    page.on('requestfinished', finished); page.on('requestfailed', finished);
+    fs.mkdirSync(output, { recursive: true });
+    page.on('pageerror', error => errors.push(error.message));
+    await page.goto(base + '/legacy/', { waitUntil: 'load' });
+    await page.locator('#pair').waitFor({ state: 'visible' });
+    if (await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)) throw new Error('Pairing horizontal overflow');
+    const touch = await page.locator('#pair button').boundingBox();
+    if (!touch || touch.width < 44 || touch.height < 44) throw new Error('Pair button is too small');
+    await page.screenshot({ path: path.join(output, 'legacy-pair.png') });
+    const code = await start();
+    await page.locator('#code').fill('incorrect');
+    await page.locator('#pair button').click();
+    await page.getByText('Pairing failed.', { exact: false }).waitFor();
+    await page.locator('#code').fill('');
+    await page.screenshot({ path: path.join(output, 'legacy-pair-error.png') });
+    await page.locator('#code').fill(code);
+    await page.locator('#pair button').click();
+    await page.locator('#dashboard').waitFor({ state: 'visible' });
+    await page.waitForFunction(() => document.querySelector('#memory').textContent.indexOf('GiB') >= 0);
+    const domBefore = await page.locator('*').count();
+    const heapBefore = await page.evaluate(() => performance.memory ? performance.memory.usedJSHeapSize : null);
+    await page.waitForTimeout(Number(process.env.LEGACY_SOAK_SECONDS || 60) * 1000);
+    const domAfter = await page.locator('*').count();
+    const heapAfter = await page.evaluate(() => performance.memory ? performance.memory.usedJSHeapSize : null);
+    if (domBefore !== domAfter || peak > 1) throw new Error('DOM or polling concurrency changed unexpectedly');
+    process.stdout.write('Soak: polls=' + polls + ', peak=' + peak + ', DOM=' + domBefore + ' to ' + domAfter + ', JS heap=' + heapBefore + ' to ' + heapAfter + ' bytes\n');
+    const before = await page.locator('#updated').textContent();
+    await page.waitForFunction(old => document.querySelector('#updated').textContent !== old, before, { timeout: 12000 });
+    await page.reload();
+    await page.locator('#dashboard').waitFor({ state: 'visible' });
+    if (await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)) throw new Error('Landscape horizontal overflow');
+    await page.locator('#machine').evaluate(el => { el.textContent = 'Computer'; });
+    await page.locator('#system').evaluate(el => { el.textContent = 'Operating system'; });
+    await page.screenshot({ path: path.join(output, 'legacy-landscape.png') });
+    await page.setViewportSize({ width: 768, height: 1024 });
+    if (await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)) throw new Error('Portrait horizontal overflow');
+    await page.locator('#machine').evaluate(el => { el.textContent = 'Computer'; });
+    await page.locator('#system').evaluate(el => { el.textContent = 'Operating system'; });
+    await page.screenshot({ path: path.join(output, 'legacy-portrait.png') });
+    await page.route('**/legacy/api/v1/state', route => route.abort());
+    await page.getByText('Connection lost.', { exact: false }).waitFor({ timeout: 12000 });
+    await page.locator('#machine').evaluate(el => { el.textContent = 'Computer'; });
+    await page.locator('#system').evaluate(el => { el.textContent = 'Operating system'; });
+    await page.screenshot({ path: path.join(output, 'legacy-offline.png') });
+    await page.unrouteAll();
+    await page.getByText('Connected', { exact: true }).waitFor({ timeout: 35000 });
+    const revoked = await fetch(admin + '/api/legacy/sessions/revoke', { method: 'POST', headers: { 'X-PhoneBox-Legacy-Admin': '1' } });
+    if (!revoked.ok) throw new Error('Administrative revoke failed');
+    await page.locator('#pair').waitFor({ state: 'visible', timeout: 12000 });
+    await page.locator('#code').fill(await start());
+    await page.locator('#pair button').click();
+    await page.locator('#dashboard').waitFor({ state: 'visible' });
+    await page.locator('#logout').click();
+    await page.locator('#pair').waitFor({ state: 'visible', timeout: 12000 });
+    if (errors.length) throw new Error('JavaScript errors: ' + errors.join('; '));
+    await context.close();
+    process.stdout.write('PASS: Chromium pairing, real metrics, polling, reload, outage, recovery and revocation\n');
+  } finally { await browser.close(); }
+}
+main().catch(error => { process.stderr.write(error.stack + '\n'); process.exitCode = 1; });

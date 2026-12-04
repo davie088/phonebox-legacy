@@ -24,7 +24,7 @@ public sealed record DiskInfo(string Name, double UsedGb, double TotalGb);
 public sealed record PcSnapshot(double? Cpu, double? CpuTemp, string CpuName, double RamUsedGb, double RamTotalGb,
     GpuInfo? Gpu, double NetDownBps, double NetUpBps, IReadOnlyList<DiskInfo> Disks, long UptimeSec,
     IReadOnlyList<GpuInfo>? Gpus = null, double? CpuPower = null, long Seq = 0, string? RunId = null,
-    double? SwapUsedGb = null, double? SwapTotalGb = null);
+    double? SwapUsedGb = null, double? SwapTotalGb = null, DateTimeOffset? CapturedAt = null);
 
 /// <summary>Samples CPU, RAM, network, disk and GPU metrics once a second.</summary>
 public sealed partial class SystemMonitor(ILogger<SystemMonitor> log, ConfigStore? config = null) : BackgroundService
@@ -54,7 +54,7 @@ public sealed partial class SystemMonitor(ILogger<SystemMonitor> log, ConfigStor
     public PcSnapshot? Snapshot() => _snap;
 
     internal void PublishSample(PcSnapshot sample) =>
-        _snap = sample with { Seq = ++_seq, RunId = _runId };
+        _snap = sample with { Seq = ++_seq, RunId = _runId, CapturedAt = DateTimeOffset.UtcNow };
 
     protected override async Task ExecuteAsync(CancellationToken ct)
     {

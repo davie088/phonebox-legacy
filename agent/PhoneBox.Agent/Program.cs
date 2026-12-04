@@ -8,6 +8,13 @@ var endpoint = AgentEndpoint.FromArgs(args);
 var Port = endpoint.Port;
 string[] SameOrigins = [$"http://127.0.0.1:{Port}", $"http://localhost:{Port}"];
 
+if (args.Length == 3 && args[0] == "--legacy-create-cert")
+{
+    LegacyCertificates.Create(args[1], Path.GetFullPath(args[2]));
+    Console.WriteLine("Created Legacy certificate material. Install only legacy-ca.cer on clients.");
+    return;
+}
+
 // Older installers expect one line. The paired flag lets new installers ask even an old agent without starting it.
 if (args.Contains("--print-install-dir"))
 {
@@ -47,6 +54,29 @@ AppPaths.RestrictConfig(configPath);
 var configStore = new ConfigStore(configPath);
 configStore.PersistGenerated(); // keep the Wi-Fi token stable across restarts
 var lanCfg = configStore.Get().Lan;
+var legacyCfg = configStore.Get().Legacy ?? new LegacyOptions();
+System.Security.Cryptography.X509Certificates.X509Certificate2? legacyCert = null;
+IPAddress? legacyAddress = null;
+string? legacyProblem = null;
+if (legacyCfg.Enabled)
+{
+    try
+    {
+        if (!IPAddress.TryParse(legacyCfg.BindAddress, out legacyAddress) || legacyAddress.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork
+            || legacyCfg.Port is < 1 or > 65535 || legacyCfg.Port == Port || legacyCfg.Port == lanCfg.Port
+            || string.IsNullOrWhiteSpace(legacyCfg.Host) || Uri.CheckHostName(legacyCfg.Host) is UriHostNameType.Unknown or UriHostNameType.IPv6
+            || string.IsNullOrWhiteSpace(legacyCfg.CertificatePath)) throw new InvalidOperationException();
+        LegacyCertificates.ValidatePrivateServerFile(legacyCfg.CertificatePath);
+        legacyCert = System.Security.Cryptography.X509Certificates.X509CertificateLoader.LoadPkcs12FromFile(legacyCfg.CertificatePath, null);
+        if (!legacyCert.HasPrivateKey || DateTime.UtcNow < legacyCert.NotBefore.ToUniversalTime() || DateTime.UtcNow >= legacyCert.NotAfter.ToUniversalTime()) throw new InvalidOperationException();
+        if (Lan.PortProblem(legacyCfg.Port, legacyAddress) is not null) throw new InvalidOperationException();
+    }
+    catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException or InvalidOperationException or ArgumentException)
+    {
+        legacyCert?.Dispose(); legacyCert = null;
+        legacyProblem = "Legacy listener configuration, certificate or port is invalid or unavailable; check settings and restart.";
+    }
+}
 // a port Windows reserves or another program holds would stop the whole agent when it starts listening: Wi-Fi stays off
 // instead, and Settings says why (/api/lan "portProblem")
 var lanPortProblem = lanCfg.Enabled && lanCfg.Port != Port ? Lan.PortProblem(lanCfg.Port) : null;
@@ -55,6 +85,11 @@ var activeLanPort = lanCert is not null ? lanCfg.Port : (int?)null;
 // USB uses the same certificate as Wi-Fi; the agent hands its fingerprint to the app over adb (see UsbLink.cs)
 var usbCert = lanCert ?? Lan.Certificate(configDir);
 var usb = new UsbLink(UsbLink.FreeLoopbackPort(), Lan.Fingerprint(usbCert));
+if (legacyCert is not null && legacyCfg.Port == usb.Port)
+{
+    legacyCert.Dispose(); legacyCert = null;
+    legacyProblem = "Legacy port conflicts with the USB listener; choose another port and restart.";
+}
 
 var builder = WebApplication.CreateBuilder(new WebApplicationOptions
 {
@@ -71,6 +106,7 @@ builder.WebHost.ConfigureKestrel(k =>
     k.Listen(IPAddress.Loopback, usb.Port, l => l.UseHttps(usbCert));
     // Wi-Fi / Tailscale: HTTPS with a pinned self-signed certificate, token required (see Lan.cs).
     if (lanCert is not null) k.Listen(IPAddress.Any, lanCfg.Port, l => l.UseHttps(lanCert));
+    if (legacyCert is not null) k.Listen(legacyAddress!, legacyCfg.Port, l => l.UseHttps(legacyCert));
 });
 builder.Logging.ClearProviders();
 builder.Logging.AddFilter("Microsoft", LogLevel.Warning);
@@ -174,6 +210,9 @@ builder.Services.AddSingleton(sp => new HostFailure(() => sp.GetServices<IHosted
 builder.Services.AddHostedService(sp => sp.GetRequiredService<HostFailure>());
 
 var app = builder.Build();
+var legacyPairing = new LegacyPairingService();
+var legacySessions = new LegacySessionStore();
+var legacyGate = new LegacyBrowserGate(legacyCfg, legacyPairing, legacySessions);
 // #710: a local port another program holds, or one Windows reserves, stopped the agent as it started, silently, and the
 // background services' cancellations buried the reason in the log. Checked before anything starts, so the reason is the only line.
 var portProblem = Lan.PortProblem(Port, IPAddress.Loopback);
@@ -328,7 +367,33 @@ var gate = new RequestGate(Port, SameOrigins, usb, activeLanPort, configStore,
     app.Logger);
 app.UseWebSockets();
 app.UseRouting();
+app.Use(async (ctx, next) =>
+{
+    if (legacyCert is not null && ctx.Connection.LocalPort == legacyCfg.Port)
+    {
+        await legacyGate.InvokeAsync(ctx);
+        return;
+    }
+    await next();
+});
 app.Use(gate.InvokeAsync);
+
+// Owner administration is restricted to the existing local-only port by RequestGate.
+app.MapPost("/api/legacy/pair/start", (HttpContext ctx) =>
+    ctx.Connection.LocalPort != Port || legacyCert is null ? Results.NotFound() : ctx.Request.Headers["X-PhoneBox-Legacy-Admin"] != "1" ? Results.StatusCode(403) : Results.Json(new { code = legacyPairing.Start(DateTimeOffset.UtcNow) }));
+app.MapGet("/api/legacy/status", (HttpContext ctx) =>
+    ctx.Connection.LocalPort != Port ? Results.NotFound() : Results.Json(new { enabled = legacyCert is not null, error = legacyProblem, url = legacyCert is null ? null : $"https://{legacyCfg.Host}:{legacyCfg.Port}/legacy/", sessions = legacySessions.Count(DateTimeOffset.UtcNow) }));
+app.MapPost("/api/legacy/sessions/revoke", (HttpContext ctx) =>
+{
+    if (ctx.Connection.LocalPort != Port) return Results.NotFound();
+    if (ctx.Request.Headers["X-PhoneBox-Legacy-Admin"] != "1") return Results.StatusCode(403);
+    legacySessions.RevokeAll();
+    return Results.Ok();
+});
+app.MapGet("/api/legacy/sessions", (HttpContext ctx) =>
+    ctx.Connection.LocalPort != Port ? Results.NotFound() : Results.Json(legacySessions.List(DateTimeOffset.UtcNow)));
+app.MapPost("/api/legacy/sessions/{id}/revoke", (string id, HttpContext ctx) =>
+    ctx.Connection.LocalPort != Port ? Results.NotFound() : ctx.Request.Headers["X-PhoneBox-Legacy-Admin"] != "1" ? Results.StatusCode(403) : legacySessions.RevokeById(id) ? Results.Ok() : Results.NotFound());
 
 app.Map("/api/trackpad", TrackpadHandler.HandleEndpoint);
 
